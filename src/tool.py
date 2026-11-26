@@ -72,17 +72,23 @@ def _extract_meta(summary: str, description: str, start_datetime: str, timezone:
         r"\b(?:priestly\s*status|status)\s*[:\-]?\s*(cohen|levi|israel)\b",
         r"\bfor\s+(?:a\s+)?(cohen|levi|israel)\b",
         r"\b(?:cohen|levi|israel)\s+status\b",
+        r"(?:מעמד|סטטוס)\s*[:\-]?\s*(כהן|לוי|ישראל)",
     ]
     for pattern in explicit_patterns:
         match = re.search(pattern, text, flags=re.IGNORECASE)
         if match:
-            priestly_status = match.group(1).upper()
+            status_value = match.group(1)
+            priestly_status = {
+                "כהן": "COHEN",
+                "לוי": "LEVI",
+                "ישראל": "ISRAEL",
+            }.get(status_value, status_value.upper())
             break
 
     if not priestly_status:
-        has_cohen = bool(re.search(r"\bcohen\b", text, flags=re.IGNORECASE))
-        has_levi = bool(re.search(r"\blevi\b", text, flags=re.IGNORECASE))
-        has_israel = bool(re.search(r"\bisrael\b", text, flags=re.IGNORECASE))
+        has_cohen = bool(re.search(r"\bcohen\b|כהן", text, flags=re.IGNORECASE))
+        has_levi = bool(re.search(r"\blevi\b|לוי", text, flags=re.IGNORECASE))
+        has_israel = bool(re.search(r"\bisrael\b|ישראל", text, flags=re.IGNORECASE))
         status_hits = [
             ("COHEN", has_cohen),
             ("LEVI", has_levi),
@@ -92,9 +98,13 @@ def _extract_meta(summary: str, description: str, start_datetime: str, timezone:
         if len(found) == 1:
             priestly_status = found[0]
 
-    if "azkara" in text or "memorial" in text:
+    if "azkara" in text or "memorial" in text or "אזכרה" in text:
         category = "AZKARA"
-        catering_type = "CATERING" if "catering" in text else "BLESSINGS_ONLY"
+        catering_type = (
+            "CATERING"
+            if "catering" in text or "קייטרינג" in text
+            else "BLESSINGS_ONLY"
+        )
         slot_type = "POST_ARVIT"
         event_type = None
     else:
@@ -106,12 +116,16 @@ def _extract_meta(summary: str, description: str, start_datetime: str, timezone:
             r"\bevent\s*type\s*[:\-]?\s*(bar_mitzvah|groom)\b",
             r"\btype\s*[:\-]?\s*(bar_mitzvah|groom)\b",
             r"\b(bar mitzvah|groom)\b",
+            r"(?:סוג אירוע|סוג)\s*[:\-]?\s*(בר מצווה|חתן)",
         ]
         event_type = None
         for pattern in explicit_event_patterns:
             match = re.search(pattern, text, flags=re.IGNORECASE)
             if match:
-                token = match.group(1).upper().replace(" ", "_")
+                token = {
+                    "בר מצווה": "BAR_MITZVAH",
+                    "חתן": "GROOM",
+                }.get(match.group(1), match.group(1).upper().replace(" ", "_"))
                 if token in ("BAR_MITZVAH", "GROOM"):
                     event_type = token
                     break
@@ -235,7 +249,21 @@ def _srs_validate_new_booking(start_datetime: str, end_datetime: str, summary: s
     return True, "OK", "Slot available for booking."
 
 @tool
-def create_event_tool(start_datetime, end_datetime, summary, location="", description="", attendee_emails="", timezone="Asia/Jerusalem"):
+def create_event_tool(
+    start_datetime,
+    end_datetime,
+    summary,
+    location="",
+    description="",
+    attendee_emails="",
+    timezone="Asia/Jerusalem",
+    event_type="",
+    priestly_status="",
+    contact_email="",
+    contact_phone="",
+    contact_name="",
+    notes="",
+):
     """
     Create a Google Calendar event.
 
@@ -247,17 +275,95 @@ def create_event_tool(start_datetime, end_datetime, summary, location="", descri
         description (str, optional): Event description.
         attendee_emails (str | list[str], optional): Guest emails to invite (comma/newline/semicolon separated string or list).
         timezone (str): Timezone.
+        event_type (str): BAR_MITZVAH, GROOM, or AZKARA.
+        priestly_status (str): COHEN, LEVI, ISRAEL, or N/A for AZKARA.
+        contact_email (str): Contact email address.
+        contact_phone (str): Contact phone number.
+        contact_name (str): Contact name.
+        notes (str, optional): Additional booking notes.
 
     Returns:
         str: Confirmation message with event link.
     """
     timezone = normalize_timezone(timezone)
     try:
+        event_type = str(event_type).strip().upper().replace(" ", "_")
+        priestly_status = str(priestly_status).strip().upper()
+        contact_email = str(contact_email or "").strip()
+        contact_phone = str(contact_phone or "").strip()
+        contact_name = str(contact_name or "").strip()
+        notes = str(notes or "").strip()
+        description = str(description or "").strip()
+
+        missing_fields = []
+        if event_type not in ("BAR_MITZVAH", "GROOM", "AZKARA"):
+            missing_fields.append("Type")
+        if event_type == "AZKARA":
+            if priestly_status not in ("N/A", "NA", "NOT_APPLICABLE"):
+                missing_fields.append("Status (N/A for Azkara)")
+        elif priestly_status not in ("COHEN", "LEVI", "ISRAEL"):
+            missing_fields.append("Status (Cohen, Levi, or Israel)")
+        if not contact_email or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", contact_email):
+            missing_fields.append("Email")
+        if not contact_phone:
+            missing_fields.append("Phone")
+        if not contact_name:
+            missing_fields.append("Name")
+        if missing_fields:
+            return (
+                "status=blocked\n"
+                "error_code=INCOMPLETE_BOOKING\n"
+                f"message=Missing or invalid: {', '.join(missing_fields)}. "
+                "Ask the user for the missing details before creating the event.\n"
+                "Reply format:\n"
+                "Type: Bar Mitzvah / Groom / Azkara\n"
+                "Date: YYYY-MM-DD\n"
+                "Time: HH:MM\n"
+                "Status: Cohen / Levi / Israel (or N/A for Azkara)\n"
+                "Email:\nPhone:\nName:\nNotes: optional"
+            )
+
+        event_type_he = {
+            "BAR_MITZVAH": "בר מצווה",
+            "GROOM": "חתן",
+            "AZKARA": "אזכרה",
+        }.get(event_type, event_type)
+        calendar_summary = f"{event_type_he} - {contact_name}"
+        calendar_location = str(location or "").strip()
+        if not re.search(r"[\u0590-\u05FF]", calendar_location):
+            calendar_location = "בית הכנסת"
+
+        priestly_status_he = {
+            "COHEN": "כהן",
+            "LEVI": "לוי",
+            "ISRAEL": "ישראל",
+            "N/A": "לא רלוונטי",
+            "NA": "לא רלוונטי",
+            "NOT_APPLICABLE": "לא רלוונטי",
+        }.get(priestly_status, priestly_status)
+        booking_details = (
+            f"סוג אירוע: {event_type_he}\n"
+            f"מעמד: {priestly_status_he}\n"
+            f"איש קשר: {contact_name}\n"
+            f"טלפון: {contact_phone}\n"
+            f"דוא״ל: {contact_email}"
+        )
+        if notes:
+            booking_details += f"\nהערות: {notes}"
+        full_description = "\n\n".join(
+            part
+            for part in (
+                description if re.search(r"[\u0590-\u05FF]", description) else "",
+                booking_details,
+            )
+            if part
+        )
+
         valid, error_code, message = _srs_validate_new_booking(
             start_datetime=start_datetime,
             end_datetime=end_datetime,
-            summary=summary,
-            description=description,
+            summary=calendar_summary,
+            description=full_description,
             timezone=timezone,
         )
         if not valid:
@@ -265,12 +371,13 @@ def create_event_tool(start_datetime, end_datetime, summary, location="", descri
                 "status=blocked\n"
                 f"error_code={error_code}\n"
                 f"message={message}\n"
-                f"summary={summary}\n"
+                f"summary={calendar_summary}\n"
                 f"start_datetime={start_datetime}\n"
                 f"end_datetime={end_datetime}"
             )
 
         parsed_attendees = _parse_attendee_emails(attendee_emails)
+        parsed_attendees = _parse_attendee_emails(parsed_attendees + [contact_email])
         effective_attendees = list(parsed_attendees)
         if REQUIRED_ATTENDEE_EMAIL not in effective_attendees:
             effective_attendees.append(REQUIRED_ATTENDEE_EMAIL)
@@ -279,16 +386,16 @@ def create_event_tool(start_datetime, end_datetime, summary, location="", descri
         result = tool._run(
             start_datetime=start_datetime,
             end_datetime=end_datetime,
-            summary=summary,
-            location=location,
-            description=description,
+            summary=calendar_summary,
+            location=calendar_location,
+            description=full_description,
             attendee_emails=parsed_attendees,
             timezone=timezone
         )
-        logger.info(f"Created event: {summary} from {start_datetime} to {end_datetime}")
+        logger.info(f"Created event: {calendar_summary} from {start_datetime} to {end_datetime}")
         return (
             "status=success\n"
-            f"summary={summary}\n"
+            f"summary={calendar_summary}\n"
             f"start_datetime={start_datetime}\n"
             f"end_datetime={end_datetime}\n"
             f"mandatory_attendee={REQUIRED_ATTENDEE_EMAIL}\n"

@@ -11,8 +11,107 @@ import pytz
 # streamlit run streamlit_app.py
 # Book a Bar Mitzvah on Monday at 07:00 for Cohen, name David. Add attendee david.family@example.com.
 
-st.set_page_config(page_title="Calendar AI Assistant", page_icon="📅")
-st.title("📅 AI Calendar Booking Assistant")
+st.set_page_config(page_title="עוזר יומן חכם", page_icon="📅")
+st.markdown(
+    """
+    <style>
+    html, body, [data-testid="stApp"], [data-testid="stAppViewContainer"],
+    [data-testid="stSidebar"], [data-testid="stHeader"] {
+        direction: rtl;
+    }
+
+    [data-testid="stAppViewContainer"],
+    [data-testid="stSidebar"] {
+        text-align: right;
+    }
+
+    h1, h2, h3, [data-testid="stHeadingWithActionElements"] {
+        direction: rtl !important;
+        text-align: right !important;
+    }
+
+    [data-testid="stMarkdownContainer"],
+    [data-testid="stMarkdownContainer"] p,
+    [data-testid="stMarkdownContainer"] li,
+    [data-testid="stMarkdownContainer"] h1,
+    [data-testid="stMarkdownContainer"] h2,
+    [data-testid="stMarkdownContainer"] h3 {
+        direction: rtl !important;
+        text-align: right !important;
+        unicode-bidi: plaintext;
+    }
+
+    [data-testid="stMarkdownContainer"] ul,
+    [data-testid="stMarkdownContainer"] ol {
+        direction: rtl !important;
+        padding-right: 1.5rem !important;
+        padding-left: 0 !important;
+    }
+
+    [data-testid="stAlert"],
+    [data-testid="stAlert"] [data-testid="stMarkdownContainer"],
+    [data-testid="stAlert"] p {
+        direction: rtl !important;
+        text-align: right !important;
+        unicode-bidi: plaintext;
+    }
+
+    [data-testid="stChatMessage"] {
+        direction: rtl !important;
+        text-align: right !important;
+    }
+
+    [data-testid="stChatMessage"] [data-testid="stMarkdownContainer"],
+    [data-testid="stChatMessage"] [data-testid="stMarkdownContainer"] p,
+    [data-testid="stChatMessage"] [data-testid="stMarkdownContainer"] li {
+        direction: rtl !important;
+        text-align: right !important;
+        unicode-bidi: plaintext;
+    }
+
+    [data-testid="stChatMessage"] ul,
+    [data-testid="stChatMessage"] ol {
+        padding-right: 1.5rem !important;
+        padding-left: 0 !important;
+    }
+
+    pre, code, .stCodeBlock, [data-testid="stCode"] {
+        direction: ltr !important;
+        text-align: left !important;
+    }
+
+    .st-key-calendar_view {
+        direction: rtl !important;
+        text-align: right !important;
+    }
+
+    .st-key-calendar_view [data-testid="stMarkdownContainer"],
+    .st-key-calendar_view [data-testid="stCaptionContainer"] {
+        direction: rtl !important;
+        text-align: right !important;
+        unicode-bidi: plaintext;
+    }
+
+    .calendar-day-number {
+        display: inline-flex;
+        min-width: 2rem;
+        min-height: 2rem;
+        align-items: center;
+        justify-content: center;
+        border-radius: 999px;
+        font-weight: 700;
+    }
+
+    .calendar-day-number.is-today {
+        padding: 0 0.5rem;
+        color: #fff;
+        background: #1565c0;
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+st.title("📅 עוזר הזמנות ליומן")
 
 API_URL = "http://localhost:8001/invoke"
 CALENDAR_EVENTS_API_URL = "http://localhost:8001/calendar/events"
@@ -20,7 +119,39 @@ BOOKING_API_URL = "http://localhost:8001/bookings/submit"
 BOOKING_LIST_API_URL = "http://localhost:8001/bookings/list"
 BOOKING_MARK_PAID_API_URL = "http://localhost:8001/bookings/mark-paid"
 
-show_debug = st.sidebar.checkbox("Show debug in chat", value=True)
+show_debug = st.sidebar.checkbox("הצגת מידע טכני בשיחה", value=False)
+MAX_CHAT_USER_MESSAGES = 10
+
+HEBREW_MONTHS = (
+    "ינואר",
+    "פברואר",
+    "מרץ",
+    "אפריל",
+    "מאי",
+    "יוני",
+    "יולי",
+    "אוגוסט",
+    "ספטמבר",
+    "אוקטובר",
+    "נובמבר",
+    "דצמבר",
+)
+
+
+def _recent_chat_context(chat_history, max_user_messages=MAX_CHAT_USER_MESSAGES):
+    """Return recent conversational turns without debug messages."""
+    messages = [
+        message
+        for message in chat_history
+        if message["role"] in ("user", "assistant")
+        and not message["content"].startswith("### DEBUG:")
+    ]
+    user_positions = [
+        index for index, message in enumerate(messages) if message["role"] == "user"
+    ]
+    if len(user_positions) > max_user_messages:
+        messages = messages[user_positions[-max_user_messages]:]
+    return messages
 
 
 def _append_debug_message(title: str, data: dict):
@@ -165,7 +296,7 @@ def _event_day(event: dict) -> date | None:
 def _event_time(event: dict) -> str:
     start_datetime = event.get("start", {}).get("dateTime")
     if not start_datetime:
-        return "All day"
+        return "כל היום"
     parsed = datetime.fromisoformat(start_datetime.replace("Z", "+00:00"))
     if not parsed.tzinfo:
         parsed = pytz.timezone("Asia/Jerusalem").localize(parsed)
@@ -179,30 +310,45 @@ def _shift_month(month: date, offset: int) -> date:
     return date(month_index // 12, month_index % 12 + 1, 1)
 
 
+today_in_calendar_timezone = datetime.now(pytz.timezone("Asia/Jerusalem")).date()
+
 # Initialize chat history
 if "chat_history" not in st.session_state:
     st.session_state.chat_history = []
 if "calendar_month" not in st.session_state:
-    st.session_state.calendar_month = date.today().replace(day=1)
+    st.session_state.calendar_month = today_in_calendar_timezone.replace(day=1)
 
 tab_chat, tab_calendar, tab_booking, tab_gabay = st.tabs(
-    ["Assistant Chat", "Calendar", "Book a Day (Form)", "Gabay Control"]
+    ["שיחה עם העוזר", "יומן", "טופס הזמנה", "ניהול גבאי"]
 )
 
 with tab_chat:
+    st.info(
+        "ברוכים הבאים! כאן גבי, הגבאי הוירטואלי של בית הכנסת אור ציון :)\n"
+        "אני אלווה אתכם בתיאום ובהזמנת אירועים.ד\n\n"
+        "**רוצים להזמין? הנה דוגמה להודעה שאפשר לשלוח לי:**\n\n"
+        "שלום, אני מעוניין להזמין בר מצווה ביום שני, 7 בדצמבר 2026, בשעה 07:00. "
+        "מעמד: ישראל. שם איש קשר: דוד לוי. טלפון: 050-123-4567. "
+        "דוא״ל: david@example.com. הערות: אין."
+    )
     with st.form("user_input_form", clear_on_submit=True):
         user_input = st.text_input(
-            "Enter your request:",
-            placeholder="e.g., Postpone today's meeting to tomorrow 10 am",
+            "מה תרצו לעשות?",
+            placeholder="לדוגמה: דחה את הפגישה של היום למחר בשעה 10:00",
         )
-        submitted = st.form_submit_button("Send")
+        submitted = st.form_submit_button("שליחה")
 
     if submitted and user_input.strip():
         st.session_state.chat_history.append({"role": "user", "content": user_input})
 
         try:
-            with st.spinner("Thinking..."):
-                response = requests.post(API_URL, json={"user_input": user_input}, timeout=60)
+            with st.spinner("העוזר חושב..."):
+                chat_context = _recent_chat_context(st.session_state.chat_history)
+                response = requests.post(
+                    API_URL,
+                    json={"user_input": user_input, "messages": chat_context},
+                    timeout=60,
+                )
                 response.raise_for_status()
                 result = response.json()
 
@@ -211,7 +357,7 @@ with tab_chat:
                         "Chat Request",
                         {
                             "endpoint": API_URL,
-                            "request": {"user_input": user_input},
+                            "request": {"user_input": user_input, "messages": chat_context},
                             "response": result,
                         },
                     )
@@ -229,7 +375,12 @@ with tab_chat:
 
                     st.session_state.chat_history.append({"role": "assistant", "content": final_message})
                 else:
-                    st.session_state.chat_history.append({"role": "assistant", "content": f"❌ Error: {result['message']}"})
+                    st.session_state.chat_history.append(
+                        {
+                            "role": "assistant",
+                            "content": "❌ השרת לא הצליח להשלים את הבקשה. אפשר לנסות שוב.",
+                        }
+                    )
         except requests.exceptions.JSONDecodeError:
             if show_debug:
                 _append_debug_message(
@@ -242,7 +393,7 @@ with tab_chat:
             st.session_state.chat_history.append(
                 {
                     "role": "assistant",
-                    "content": "❌ Backend did not return JSON. Check that FastAPI is running on http://localhost:8001.",
+                    "content": "❌ השרת החזיר תשובה לא תקינה. יש לוודא ששירות ה־API פועל.",
                 }
             )
         except requests.exceptions.RequestException as e:
@@ -254,7 +405,12 @@ with tab_chat:
                         "error": str(e),
                     },
                 )
-            st.session_state.chat_history.append({"role": "assistant", "content": f"❌ Request failed: {str(e)}"})
+            st.session_state.chat_history.append(
+                {
+                    "role": "assistant",
+                    "content": "❌ השליחה נכשלה. יש לוודא שהשרת זמין ולנסות שוב.",
+                }
+            )
         except Exception as e:
             if show_debug:
                 _append_debug_message(
@@ -264,25 +420,30 @@ with tab_chat:
                         "error": str(e),
                     },
                 )
-            st.session_state.chat_history.append({"role": "assistant", "content": f"❌ Request failed: {str(e)}"})
+            st.session_state.chat_history.append(
+                {
+                    "role": "assistant",
+                    "content": "❌ אירעה שגיאה בעיבוד הבקשה. אפשר לנסות שוב.",
+                }
+            )
 
     for message in reversed(st.session_state.chat_history):
         role = message["role"]
         content = message["content"]
-        with st.chat_message("🧑‍💻 User" if role == "user" else "🤖 Assistant"):
+        with st.chat_message("🧑‍💻 משתמש" if role == "user" else "🤖 עוזר"):
             st.markdown(content)
 
 with tab_calendar:
     selected_month = st.session_state.calendar_month
     previous_col, title_col, next_col = st.columns([1, 3, 1])
     with previous_col:
-        if st.button("← Previous", key="calendar_previous"):
+        if st.button("→ הקודם", key="calendar_previous"):
             st.session_state.calendar_month = _shift_month(selected_month, -1)
             st.rerun()
     with title_col:
-        st.subheader(selected_month.strftime("%B %Y"))
+        st.subheader(f"{HEBREW_MONTHS[selected_month.month - 1]} {selected_month.year}")
     with next_col:
-        if st.button("Next →", key="calendar_next"):
+        if st.button("הבא ←", key="calendar_next"):
             st.session_state.calendar_month = _shift_month(selected_month, 1)
             st.rerun()
 
@@ -300,7 +461,7 @@ with tab_calendar:
         calendar_response.raise_for_status()
         calendar_result = calendar_response.json()
         if calendar_result.get("status") != "success":
-            st.error(calendar_result.get("message", "Could not load calendar events."))
+            st.error("לא ניתן לטעון אירועים מהיומן.")
         else:
             events_by_day: dict[date, list[dict]] = {}
             for event in calendar_result.get("events", []):
@@ -308,56 +469,50 @@ with tab_calendar:
                 if event_day:
                     events_by_day.setdefault(event_day, []).append(event)
 
-            weekday_columns = st.columns(7)
-            for column, weekday in zip(
-                weekday_columns,
-                ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"],
-            ):
-                column.markdown(f"**{weekday}**")
+            with st.container(key="calendar_view"):
+                weekday_columns = st.columns(7)
+                for column, weekday in zip(
+                    weekday_columns,
+                    ["ראשון", "שני", "שלישי", "רביעי", "חמישי", "שישי", "שבת"],
+                ):
+                    column.markdown(f"**{weekday}**")
 
-            for week in month_calendar.Calendar(firstweekday=6).monthdayscalendar(
-                selected_month.year, selected_month.month
-            ):
-                day_columns = st.columns(7)
-                for column, day_number in zip(day_columns, week):
-                    with column.container(border=True):
-                        if day_number == 0:
-                            st.write(" ")
-                            continue
-                        current_day = date(
-                            selected_month.year, selected_month.month, day_number
-                        )
-                        st.markdown(f"**{day_number}**")
-                        for event in events_by_day.get(current_day, []):
-                            title = str(event.get("summary") or "Busy")
-                            st.caption(f"{_event_time(event)} · {title}")
+                for week in month_calendar.Calendar(firstweekday=6).monthdayscalendar(
+                    selected_month.year, selected_month.month
+                ):
+                    day_columns = st.columns(7)
+                    for column, day_number in zip(day_columns, week):
+                        with column.container(border=True):
+                            if day_number == 0:
+                                st.write(" ")
+                                continue
+                            current_day = date(
+                                selected_month.year, selected_month.month, day_number
+                            )
+                            is_today = current_day == today_in_calendar_timezone
+                            day_class = (
+                                "calendar-day-number is-today"
+                                if is_today
+                                else "calendar-day-number"
+                            )
+                            day_label = (
+                                f"היום {day_number}" if is_today else str(day_number)
+                            )
+                            st.markdown(
+                                f'<div class="{day_class}">{day_label}</div>',
+                                unsafe_allow_html=True,
+                            )
+                            for event in events_by_day.get(current_day, []):
+                                title = str(event.get("summary") or "תפוס")
+                                st.caption(f"{_event_time(event)} · {title}")
     except requests.exceptions.RequestException as error:
-        st.error(f"Could not load calendar events: {error}")
+        st.error(f"לא ניתן לטעון אירועים מהיומן. פרטים: {error}")
     except (ValueError, TypeError, KeyError) as error:
-        st.error(f"Calendar response contained invalid event data: {error}")
+        st.error(f"התקבל מידע לא תקין מהיומן. פרטים: {error}")
 
 with tab_booking:
-    st.markdown(
-        """
-        <style>
-        /* Hebrew booking UI in RTL */
-        [data-testid="stVerticalBlock"] {
-            direction: rtl;
-            text-align: right;
-        }
-
-        /* Keep technical/code output readable in LTR */
-        pre, code, .stCodeBlock {
-            direction: ltr !important;
-            text-align: left !important;
-        }
-        </style>
-        """,
-        unsafe_allow_html=True,
-    )
-
     st.subheader("טופס הזמנה מובנה")
-    st.caption("הטופס מוצג בעברית, אבל נשלח למודל בפורמט JSON תקני באנגלית.")
+    st.caption("מלאו את הפרטים בעברית. ההזמנה תישמר ביומן בעברית.")
 
     category_labels_he = {
         "BAR_MITZVAH_GROOM": "בר מצווה / חתן",
@@ -454,18 +609,15 @@ with tab_booking:
                 notes=notes,
             )
 
-            st.markdown("### JSON שנשלח למודל")
-            st.code(json.dumps(payload, indent=2), language="json")
-
             st.session_state.chat_history.append(
                 {
                     "role": "user",
-                    "content": "Submitted structured booking form (BOOKING_REQUEST JSON).",
+                    "content": "נשלח טופס הזמנה מובנה.",
                 }
             )
 
             try:
-                with st.spinner("Submitting to model..."):
+                with st.spinner("שולח את ההזמנה..."):
                     response = requests.post(BOOKING_API_URL, json=payload, timeout=60)
                     response.raise_for_status()
                     result = response.json()
@@ -481,17 +633,24 @@ with tab_booking:
                         )
 
                     if result.get("status") == "success":
-                        final_message = result.get("answer", "Booking accepted.")
+                        final_message = result.get("answer", "ההזמנה התקבלה.")
                         st.session_state.chat_history.append({"role": "assistant", "content": final_message})
                         st.success("טופס ההזמנה נשלח בהצלחה.")
                     elif result.get("status") == "blocked":
-                        policy_message = result.get("message", "Booking blocked by policy constraints.")
+                        policy_message = result.get(
+                            "answer",
+                            "ההזמנה נחסמה בגלל אילוצי המדיניות או הזמינות.",
+                        )
                         st.session_state.chat_history.append({"role": "assistant", "content": policy_message})
                         st.warning("הבקשה תקינה אך חסומה לפי אילוצי מדיניות/זמינות.")
                     else:
-                        error_message = result.get("message", "Unknown error")
-                        st.session_state.chat_history.append({"role": "assistant", "content": f"❌ Error: {error_message}"})
-                        st.error(f"שגיאת שרת: {error_message}")
+                        st.session_state.chat_history.append(
+                            {
+                                "role": "assistant",
+                                "content": "❌ ההזמנה נכשלה עקב שגיאת שרת. אפשר לנסות שוב.",
+                            }
+                        )
+                        st.error("ההזמנה נכשלה עקב שגיאת שרת. פרטים טכניים זמינים במידע הטכני.")
             except Exception as e:
                 if show_debug:
                     _append_debug_message(
@@ -502,13 +661,18 @@ with tab_booking:
                             "error": str(e),
                         },
                     )
-                st.session_state.chat_history.append({"role": "assistant", "content": f"❌ Request failed: {str(e)}"})
-                st.error(f"שליחת הטופס נכשלה: {str(e)}")
+                st.session_state.chat_history.append(
+                    {
+                        "role": "assistant",
+                        "content": "❌ שליחת הטופס נכשלה. אפשר לנסות שוב.",
+                    }
+                )
+                st.error("שליחת הטופס נכשלה. יש לוודא שהשרת זמין ולנסות שוב.")
 
 
 with tab_gabay:
     st.subheader("ניהול גבאי")
-    st.caption("עדכון סטטוס תשלום ישירות מתוך הטבלה")
+    st.caption("עדכון סטטוס התשלום מתוך הטבלה")
 
     try:
         list_resp = requests.get(BOOKING_LIST_API_URL, timeout=30)
@@ -519,7 +683,7 @@ with tab_gabay:
             bookings = list_data.get("bookings", [])
             st.write(f"נמצאו {len(bookings)} הזמנות")
 
-            with st.expander("סטטיסטיקה לגבאי (שבוע / חודש / שנה)", expanded=False):
+            with st.expander("סטטיסטיקה (שבוע / חודש / שנה)", expanded=False):
                 period_col, anchor_col = st.columns([1, 1])
                 with period_col:
                     stats_period = st.selectbox("תקופת ניתוח", options=["שבוע", "חודש", "שנה"], key="gabay_stats_period")
@@ -543,10 +707,17 @@ with tab_gabay:
                 unpaid_count = len(stats_bookings) - paid_count
                 collection_rate = (paid_count / len(stats_bookings) * 100) if stats_bookings else 0
 
+                event_labels_he = {
+                    "BAR_MITZVAH": "בר מצווה",
+                    "GROOM": "חתן",
+                    "AZKARA": "אזכרה",
+                    "UNKNOWN": "לא צוין",
+                }
                 by_event = {}
                 by_weekday = {"שני": 0, "שלישי": 0, "רביעי": 0, "חמישי": 0, "שישי": 0, "שבת": 0, "ראשון": 0}
                 for booking in stats_bookings:
-                    event_type = str(booking.get("eventType") or "UNKNOWN")
+                    event_type_code = str(booking.get("eventType") or "AZKARA")
+                    event_type = event_labels_he.get(event_type_code, event_type_code)
                     by_event[event_type] = by_event.get(event_type, 0) + 1
 
                     event_day = _safe_parse_date(booking.get("eventDate"))
@@ -567,8 +738,8 @@ with tab_gabay:
                 with chart_col1:
                     st.markdown("**סטטוס תשלום**")
                     pie_rows = [
-                        {"סטטוס": "PAID", "כמות": paid_count},
-                        {"סטטוס": "UNPAID", "כמות": unpaid_count},
+                        {"סטטוס": "שולם", "כמות": paid_count},
+                        {"סטטוס": "לא שולם", "כמות": unpaid_count},
                     ]
                     st.vega_lite_chart(
                         pie_rows,
@@ -617,12 +788,18 @@ with tab_gabay:
                 for booking in stats_bookings:
                     export_rows.append(
                         {
-                            "booking_id": booking.get("bookingId", ""),
-                            "contact_name": booking.get("contactName", ""),
-                            "event_date": booking.get("eventDate", ""),
-                            "event_type": booking.get("eventType", ""),
-                            "amount_due": booking.get("amountDue", ""),
-                            "paid_status": booking.get("paidStatus", ""),
+                            "מזהה הזמנה": booking.get("bookingId", ""),
+                            "איש קשר": booking.get("contactName", ""),
+                            "תאריך אירוע": booking.get("eventDate", ""),
+                            "סוג אירוע": event_labels_he.get(
+                                str(booking.get("eventType") or "AZKARA"),
+                                booking.get("eventType", ""),
+                            ),
+                            "סכום לתשלום": booking.get("amountDue", ""),
+                            "סטטוס תשלום": {
+                                "PAID": "שולם",
+                                "UNPAID": "לא שולם",
+                            }.get(str(booking.get("paidStatus", "")).upper(), ""),
                         }
                     )
 
@@ -631,28 +808,28 @@ with tab_gabay:
                     st.download_button(
                         "הורדת נתוני תקופה (CSV)",
                         data=_rows_to_csv(export_rows),
-                        file_name=f"gabay_stats_{stats_period}_{anchor_day.isoformat()}.csv",
+                        file_name=f"דוח_גבייה_{stats_period}_{anchor_day.isoformat()}.csv",
                         mime="text/csv",
                         use_container_width=True,
                     )
                 with export_col2:
                     summary_payload = {
-                        "period": stats_period,
-                        "anchorDate": anchor_day.isoformat(),
-                        "totalBookings": len(stats_bookings),
-                        "paidBookings": paid_count,
-                        "unpaidBookings": unpaid_count,
-                        "totalAmount": total_amount,
-                        "paidAmount": paid_amount,
-                        "unpaidAmount": unpaid_amount,
-                        "collectionRatePercent": round(collection_rate, 1),
-                        "byEventType": event_rows,
-                        "byWeekday": weekday_rows,
+                        "תקופה": stats_period,
+                        "תאריך ייחוס": anchor_day.isoformat(),
+                        "סך הזמנות": len(stats_bookings),
+                        "הזמנות ששולמו": paid_count,
+                        "הזמנות שלא שולמו": unpaid_count,
+                        "סכום כולל": total_amount,
+                        "סכום ששולם": paid_amount,
+                        "יתרה לתשלום": unpaid_amount,
+                        "אחוז גבייה": round(collection_rate, 1),
+                        "לפי סוג אירוע": event_rows,
+                        "לפי יום בשבוע": weekday_rows,
                     }
                     st.download_button(
                         "הורדת סיכום סטטיסטי (JSON)",
                         data=json.dumps(summary_payload, ensure_ascii=False, indent=2),
-                        file_name=f"gabay_stats_summary_{stats_period}_{anchor_day.isoformat()}.json",
+                        file_name=f"סיכום_סטטיסטיקה_{stats_period}_{anchor_day.isoformat()}.json",
                         mime="application/json",
                         use_container_width=True,
                     )
@@ -666,12 +843,18 @@ with tab_gabay:
                     original_status_by_id[bid] = paid_status
                     summary_rows.append(
                         {
-                            "booking_id": bid,
+                            "מזהה הזמנה": bid,
                             "איש קשר": booking.get("contactName", ""),
                             "תאריך": booking.get("eventDate", ""),
-                            "סוג אירוע": booking.get("eventType", ""),
+                            "סוג אירוע": event_labels_he.get(
+                                str(booking.get("eventType") or "AZKARA"),
+                                booking.get("eventType", ""),
+                            ),
                             "סכום": booking.get("amountDue", ""),
-                            "סטטוס תשלום": paid_status,
+                            "סטטוס תשלום": {
+                                "PAID": "שולם",
+                                "UNPAID": "לא שולם",
+                            }.get(paid_status, "לא שולם"),
                         }
                     )
 
@@ -683,18 +866,21 @@ with tab_gabay:
                     column_config={
                         "סטטוס תשלום": st.column_config.SelectboxColumn(
                             "סטטוס תשלום",
-                            options=["UNPAID", "PAID"],
+                            options=["לא שולם", "שולם"],
                             required=True,
                         ),
                     },
-                    disabled=["booking_id", "איש קשר", "תאריך", "סוג אירוע", "סכום"],
+                    disabled=["מזהה הזמנה", "איש קשר", "תאריך", "סוג אירוע", "סכום"],
                 )
 
                 if st.button("שמור שינויים", use_container_width=True):
                     changed_rows = []
                     for row in edited_rows:
-                        bid = str(row.get("booking_id", ""))
-                        new_status = (row.get("סטטוס תשלום") or "UNPAID").upper()
+                        bid = str(row.get("מזהה הזמנה", ""))
+                        new_status = {
+                            "שולם": "PAID",
+                            "לא שולם": "UNPAID",
+                        }.get(row.get("סטטוס תשלום"), "UNPAID")
                         old_status = original_status_by_id.get(bid, "UNPAID")
                         if bid and new_status != old_status:
                             changed_rows.append((bid, new_status))
@@ -715,16 +901,16 @@ with tab_gabay:
                                 if update_data.get("status") == "success":
                                     success_count += 1
                                 else:
-                                    st.error(f"העדכון נכשל עבור {bid}: {update_data.get('message', 'Unknown error')}")
+                                    st.error(f"העדכון נכשל עבור מזהה הזמנה {bid}.")
 
                             if success_count:
                                 st.success(f"נשמרו {success_count} עדכונים בהצלחה.")
                                 st.rerun()
                         except Exception as e:
-                            st.error(f"שמירת שינויים נכשלה: {str(e)}")
+                            st.error("שמירת השינויים נכשלה. אפשר לנסות שוב.")
             else:
                 st.info("אין נתונים להצגה.")
         else:
-            st.error(f"שגיאה בקריאת הזמנות: {list_data.get('message', 'Unknown error')}")
+            st.error("טעינת ההזמנות נכשלה.")
     except Exception as e:
-        st.error(f"שגיאה בקריאת הזמנות: {str(e)}")
+        st.error("טעינת ההזמנות נכשלה. יש לוודא שהשרת זמין.")

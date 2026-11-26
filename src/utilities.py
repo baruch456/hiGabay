@@ -30,6 +30,11 @@ AUTH_MODE = os.getenv("GOOGLE_AUTH_MODE", "auto").strip().lower()
 # OAuth files.
 OAUTH_CLIENT_SECRETS_FILE = os.getenv("GOOGLE_OAUTH_CLIENT_SECRETS", "credentials.json")
 OAUTH_TOKEN_FILE = os.getenv("GOOGLE_OAUTH_TOKEN_FILE", "token.json")
+# Fall back to project-root files when the configured (e.g. Render /etc/secrets) paths don't exist locally.
+if not os.path.exists(OAUTH_CLIENT_SECRETS_FILE) and os.path.exists("credentials.json"):
+    OAUTH_CLIENT_SECRETS_FILE = "credentials.json"
+if not os.path.exists(OAUTH_TOKEN_FILE) and os.path.exists("token.json"):
+    OAUTH_TOKEN_FILE = "token.json"
 
 # Path of service account JSON key.
 # Render mounts secrets in /etc/secrets, while local runs often keep it in project root.

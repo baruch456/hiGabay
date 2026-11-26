@@ -88,8 +88,24 @@ def _append_booking_row(booking_id: str, booking: "BookingPayload") -> None:
 
 
 
+class ChatMessage(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str
+
+
 class UserInput(BaseModel):
     user_input: str
+    messages: Optional[list[ChatMessage]] = None
+
+
+def _recent_chat_messages(messages: list[ChatMessage], max_user_messages: int = 10) -> list[dict]:
+    serialized = [{"role": message.role, "content": message.content} for message in messages]
+    user_positions = [
+        index for index, message in enumerate(serialized) if message["role"] == "user"
+    ]
+    if len(user_positions) > max_user_messages:
+        serialized = serialized[user_positions[-max_user_messages]:]
+    return serialized
 
 
 class BookingPayload(BaseModel):
@@ -170,25 +186,35 @@ def _event_datetimes_from_slot(booking: BookingPayload) -> tuple[str, str]:
 
 def _event_text_from_booking(booking: BookingPayload) -> tuple[str, str]:
     if booking.category == "BAR_GROOM":
-        summary = f"{booking.eventType} Reservation - {booking.contactName}"
+        event_type_he = "בר מצווה" if booking.eventType == "BAR_MITZVAH" else "חתן"
+        priestly_status_he = {
+            "COHEN": "כהן",
+            "LEVI": "לוי",
+            "ISRAEL": "ישראל",
+        }.get(booking.priestlyStatus or "", booking.priestlyStatus or "")
+        summary = f"{event_type_he} - {booking.contactName}"
         description = (
-            f"Event Type: {booking.eventType}\n"
-            f"Priestly Status: {booking.priestlyStatus}\n"
-            f"Contact Name: {booking.contactName}\n"
-            f"Contact Phone: {booking.contactPhone}\n"
-            f"Contact Email: {booking.contactEmail}\n"
-            f"Notes: {booking.notes or ''}"
+            f"סוג אירוע: {event_type_he}\n"
+            f"מעמד: {priestly_status_he}\n"
+            f"איש קשר: {booking.contactName}\n"
+            f"טלפון: {booking.contactPhone}\n"
+            f"דוא״ל: {booking.contactEmail}\n"
+            f"הערות: {booking.notes or ''}"
         )
         return summary, description
 
-    summary = f"AZKARA {booking.cateringType} - {booking.contactName}"
+    catering_type_he = {
+        "BLESSINGS_ONLY": "ברכות בלבד",
+        "CATERING": "קייטרינג",
+    }.get(booking.cateringType or "", booking.cateringType or "")
+    summary = f"אזכרה - {booking.contactName}"
     description = (
-        f"Category: AZKARA\n"
-        f"Catering Type: {booking.cateringType}\n"
-        f"Contact Name: {booking.contactName}\n"
-        f"Contact Phone: {booking.contactPhone}\n"
-        f"Contact Email: {booking.contactEmail}\n"
-        f"Notes: {booking.notes or ''}"
+        "קטגוריה: אזכרה\n"
+        f"סוג כיבוד: {catering_type_he}\n"
+        f"איש קשר: {booking.contactName}\n"
+        f"טלפון: {booking.contactPhone}\n"
+        f"דוא״ל: {booking.contactEmail}\n"
+        f"הערות: {booking.notes or ''}"
     )
     return summary, description
 
@@ -256,8 +282,11 @@ def _row_to_booking_dict(row: list[str]) -> dict:
 @app.post("/invoke")
 async def invoke_graph(data: UserInput):
     try:
-        # Wrap the user input as a single "user" message
-        messages = [{"role": "user", "content": data.user_input}]
+        messages = (
+            _recent_chat_messages(data.messages)
+            if data.messages
+            else [{"role": "user", "content": data.user_input}]
+        )
         result = graph.invoke({"messages": messages})
         return {"status": "success", "result": result}
     except Exception as e:
@@ -321,9 +350,9 @@ async def submit_booking(data: BookingRequest):
         start_datetime, end_datetime = _event_datetimes_from_slot(booking)
         summary, description = _event_text_from_booking(booking)
         description = (
-            f"Booking ID: {booking_id}\n"
-            f"Amount Due: {amount_due}\n"
-            f"Paid Status: {paid_status}\n"
+            f"מזהה הזמנה: {booking_id}\n"
+            f"סכום לתשלום: {amount_due}\n"
+            f"סטטוס תשלום: {'לא שולם' if paid_status == 'UNPAID' else 'שולם'}\n"
             + description
         )
 
@@ -331,10 +360,16 @@ async def submit_booking(data: BookingRequest):
             "start_datetime": start_datetime,
             "end_datetime": end_datetime,
             "summary": summary,
-            "location": "Synagogue",
+            "location": "בית הכנסת",
             "description": description,
             "attendee_emails": booking.contactEmail,
             "timezone": "Asia/Jerusalem",
+            "event_type": booking.eventType or "AZKARA",
+            "priestly_status": booking.priestlyStatus or "N/A",
+            "contact_email": booking.contactEmail,
+            "contact_phone": booking.contactPhone,
+            "contact_name": booking.contactName,
+            "notes": booking.notes or "",
         }
 
         tool_result = create_event_tool.invoke(tool_args)
@@ -347,13 +382,17 @@ async def submit_booking(data: BookingRequest):
                 sheet_status = "written"
             except Exception as sheet_error:
                 sheet_status = f"write_failed: {sheet_error}"
-            answer = "Booking created successfully."
+            answer = (
+                "הזמנת האירוע בוצעה בהצלחה! \n"
+                "מכאן נשאר לך לשלם בקישור הבא: (טרם זמין) "
+                "ולשלוח את הקבלה לכתובת המייל: (טרם הוגדרה)."
+            )
         elif parsed_status == "blocked":
             sheet_status = "not_written"
-            answer = "Booking blocked by policy constraints."
+            answer = "ההזמנה נחסמה בגלל אילוצי המדיניות או הזמינות."
         else:
             sheet_status = "not_written"
-            answer = "Booking failed due to an internal error."
+            answer = "יצירת ההזמנה נכשלה עקב שגיאה פנימית."
 
         return {
             "status": parsed_status,
